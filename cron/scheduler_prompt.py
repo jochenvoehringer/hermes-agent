@@ -167,15 +167,21 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
             latest_output = ""
             for output_file in output_files:
                 candidate = output_file.read_text(encoding="utf-8-sig")
-                # Only the run header describes suppression; script/agent payloads can
-                # quote these markers. Keep error documents useful for recovery context.
+                # Only the run header describes suppression; payloads can quote the markers.
                 header = candidate.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
                 silent_audit = candidate.startswith("# Cron Job:") and any(
                     line.startswith(("**Status:** no_change", "**Status:** silent",
                                      "Script gate returned `wakeAgent=false`"))
                     for line in header.splitlines()
                 )
-                if not candidate.strip() or silent_audit:
+                title = header.partition("\n")[0]
+                # Agent failures archive the entire assembled prompt without a response
+                # frame. Feeding that back into the same job nests it on every retry.
+                failed_self_run = (
+                    is_self and title.startswith("# Cron Job: ") and title.endswith(" (FAILED)")
+                    and not any(line.startswith(_PROMPT_FRAME) for line in header.splitlines())
+                )
+                if not candidate.strip() or silent_audit or failed_self_run:
                     continue
                 answer = _archive_answer(candidate)
                 if answer is None:

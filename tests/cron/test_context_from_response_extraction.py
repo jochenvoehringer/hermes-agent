@@ -80,6 +80,31 @@ class TestResponseSurvivesLongPrompt:
 class TestUnusableAnswersFallThrough:
     """A [SILENT] or blank response is not usable continuity."""
 
+    def test_failed_run_falls_through_for_self_continuity(self, cron_env):
+        import os
+        from cron.jobs import create_job, OUTPUT_DIR
+        from cron.scheduler_prompt import _inject_context_from
+
+        job = create_job(name="Probe", prompt="Report", schedule="0 8 * * *", context_from="self")
+        job_id = job["id"]
+        _write_archive(cron_env, job_id, "successful.md", "## Response\n\nLAST SUCCESSFUL REPORT\n")
+        _write_archive(
+            cron_env, job_id, "failed.md",
+            "# Cron Job: Probe (FAILED)\n\n"
+            f"**Job ID:** {job_id}\n"
+            "**Run Time:** 2026-11-24 16:00:00\n"
+            "**Schedule:** 0 8 * * *\n\n"
+            "## Prompt\n\nRECURSIVE PROMPT\n\n## Error\n\nRuntimeError: context overflow\n",
+        )
+        os.utime(OUTPUT_DIR / job_id / "successful.md", (1, 1))
+        os.utime(OUTPUT_DIR / job_id / "failed.md", (2, 2))
+
+        prompt, injected = _inject_context_from(job, "Report")
+
+        assert injected
+        assert "LAST SUCCESSFUL REPORT" in prompt
+        assert "RECURSIVE PROMPT" not in prompt
+
     def test_silent_response_falls_through_to_older_archive(self, cron_env):
         from cron.jobs import create_job
         from cron.scheduler_prompt import _inject_context_from
