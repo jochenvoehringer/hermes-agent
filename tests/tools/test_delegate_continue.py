@@ -507,3 +507,47 @@ def test_timeout_continue_waits_for_worker_close_and_resource_cleanup(monkeypatc
             assert close_done.wait(10)
             if attempted and attempted.get("status") == "dispatched":
                 _completion(attempted["delegation_id"])
+
+
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("original", [[], ["web", "file"]])
+@pytest.mark.parametrize("inherit", [False, True])
+def test_continue_never_expands_child_permissions(original, durable, inherit):
+    from agent.subagents.registry import _recent_subagents
+    from agent.subagents.spawn import delegate_task
+    from tools.toolsets import _select_tool_names
+
+    model, parent = _ScriptedModel(), _parent()
+    parent.enabled_toolsets, parent.disabled_toolsets = original, ["browser"]
+    with patch("run_agent.AIAgent", side_effect=model), patch(
+        "agent.subagents.toolsets._get_inherit_mcp_toolsets", return_value=inherit
+    ):
+        sid, _ = _spawn(parent, "review")
+        if durable:
+            _recent_subagents.pop(sid)
+        parent.enabled_toolsets, parent.disabled_toolsets = ["web", "mcp-test-only"], ["terminal"]
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="finish",
+                                       background=True, parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    first, again = model.builds
+    assert set(again["enabled_toolsets"]) == set(first["enabled_toolsets"]) & {"web"}
+    assert {"browser", "terminal"} <= set(again["disabled_toolsets"])
+    assert _select_tool_names(again["enabled_toolsets"], again["disabled_toolsets"], True) <= (
+        _select_tool_names(first["enabled_toolsets"], first["disabled_toolsets"], True)
+    )
+
+
+def test_continue_without_old_denials_has_no_tools():
+    from agent.subagents.registry import _recent_subagents
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "review")
+        _recent_subagents[sid]["resume"].pop("disabled_toolsets", None)
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="finish",
+                                       background=True, parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    assert model.builds[-1]["enabled_toolsets"] == []

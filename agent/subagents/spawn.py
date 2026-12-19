@@ -233,6 +233,7 @@ def _build_child_agent(
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
+    previous_disabled: Optional[list[str]] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
@@ -259,6 +260,15 @@ def _build_child_agent(
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
+    if session_id is not None:
+        # A resume can lose access, never gain it through defaults, MCP inheritance or a role change.
+        # Older records lack the deny list, so their original permissions cannot be reconstructed.
+        if previous_disabled is None:
+            child_toolsets = []
+        else:
+            allowed = set(toolsets or ())
+            child_toolsets = [name for name in child_toolsets if name in allowed]
+            child_disabled_toolsets = list(dict.fromkeys(child_disabled_toolsets + previous_disabled))
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
@@ -380,6 +390,7 @@ def _build_child_agent(
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),
+        "disabled_toolsets": list(child_disabled_toolsets),
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
     if child_pool is not None:
